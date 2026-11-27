@@ -401,14 +401,41 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
     }
 
     // The prompt cache expires in one minute. A run is active: the SDK takes no keep-alive in a turn.
+    // A run that waits only for background tasks gets the keep-alive and the close as turns.
     function onTimer() {
-        if (runs.size) return armTimer();
+        const run = idleRun();
+        if (runs.size && !run) return armTimer();
         if (!lastSessionId) return;
         if (openItems.size && keepAlives < maxKeepAlive) {
             keepAlives++;
-            return start([], { life: 'keep-alive' });
+            if (!run) return start([], { life: 'keep-alive' });
+            run.keepAlive = true;
+            return lifeTurn(run, 'keep-alive');
         }
-        start([], { life: 'close' });
+        if (!run) return start([], { life: 'close' });
+        // The close ends the session and its background tasks. The messages of the run get the last result.
+        output(run, run.jobs, run.result);
+        run.jobs = [];
+        run.life = 'close';
+        lifeTurn(run, 'close');
+    }
+
+    // The life cycle line and the prompt of a keep-alive or close turn
+    function lifeLine(run, life) {
+        event(run, 'life', life === 'keep-alive' ? `keep-alive ${keepAlives} of ${maxKeepAlive}` : 'close: the session ends');
+        return life === 'keep-alive' ? '.' : CLOSE_PROMPT;
+    }
+
+    function lifeTurn(run, life) {
+        const prompt = lifeLine(run, life);
+        event(run, 'prompt', prompt, { source: 'life' });
+        push(run, prompt);
+    }
+
+    // The one run of the agent, if it waits only for background tasks
+    function idleRun() {
+        const run = agentMode && runs.size === 1 ? runs.values().next().value : null;
+        return run && run.idle ? run : null;
     }
 
     // Settle the open ask_operator call, if there is one. An error result tells the agent that no answer comes.
@@ -518,10 +545,14 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
             output(run, joined, run.schema ? m.structured_output : m.result);
         }
         // Background tasks (subagents, shell jobs) still work: their results come in a later turn of the CLI, with a new result. Close the run then.
-        // The run is idle until then: the waiting messages go in as its next turn.
-        if (!interrupted && !run.pending.size && run.background) {
+        // The run is idle until then: the waiting messages go in as its next turn. A close turn ends the run.
+        if (!interrupted && !run.pending.size && run.background && run.life !== 'close') {
             event(run, 'turn', m.result);
-            if (!run.life) run.idle = true;
+            if (run.life) return;
+            run.idle = true;
+            // The messages of the run get the last result that is not a keep-alive answer
+            if (!run.keepAlive) run.result = run.schema ? m.structured_output : m.result;
+            run.keepAlive = false;
             return startNext();
         }
         if (!interrupted && !run.pending.size) return succeed(run, run.schema ? m.structured_output : m.result);
@@ -551,8 +582,7 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
         };
         runs.set(run.id, run);
         setState(run, 'starting');
-        if (life === 'keep-alive') event(run, 'life', `keep-alive ${keepAlives} of ${maxKeepAlive}`);
-        else if (life === 'close') event(run, 'life', 'close: the session ends');
+        const lifePrompt = life && lifeLine(run, life);
         armRunTimer(run);
         try {
             const sandbox = config.sandbox || '';
@@ -565,7 +595,7 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
             const tools = splitList(config.tools);
             const sdk = await loadSdk();
             if (run.ended) return;
-            let prompt = life === 'keep-alive' ? '.' : life === 'close' ? CLOSE_PROMPT : text ?? jobs.map(render).join('\n\n');
+            let prompt = lifePrompt || (text ?? jobs.map(render).join('\n\n'));
             let resume = msg.agent && typeof msg.agent.resume === 'string' ? msg.agent.resume : undefined;
             if (agentMode && !resume) resume = lastSessionId;
             // A cold start of the agent: the note of the earlier session comes first
@@ -689,8 +719,8 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
         if (closing || !queue.length) return;
         // One turn at a time. All waiting messages go in together.
         // A run that waits only for background tasks takes them as its next turn.
-        const run = runs.size === 1 ? runs.values().next().value : null;
-        if (runs.size && !(run && run.idle)) return;
+        const run = idleRun();
+        if (runs.size && !run) return;
         keepAlives = 0;
         const jobs = queue.splice(0);
         if (!run) return start(jobs);

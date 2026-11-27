@@ -94,6 +94,7 @@ function makeFlow(workRoot, mqttPort, deadPort) {
         ...agentWithInjects('empty', ['hello', 'next'], { cwd: path.join(workRoot, 'empty') }),
         ...agentWithInjects('waits', ['slowdone', 'one', 'two']),
         ...agentWithInjects('server', ['server'], { broker: 'broker', timeoutMin: 0.05 }),
+        ...agentWithInjects('bgclose', ['server', 'send peer hello'], { broker: 'broker', maxKeepAlive: 1 }),
         ...agentWithInjects('rec', ['one', 'two']),
         ...agentWithInjects('chat', ['one']),
         ...agentWithInjects('big', ['big']),
@@ -373,6 +374,32 @@ describe('the agent life cycle in a real Node-RED', { timeout: 90000 }, () => {
         await ended('server', 1);
         fs.rmSync(notePath('server'), { force: true });
         fs.rmSync(sessionPath('server'), { force: true });
+    });
+
+    it('stages 4, 5 and 6: a run that waits only for a background task gets the keep-alive and the close as turns, and the close stores the note', async () => {
+        const turns = () => eventsOf('bgclose').filter((e) => e.kind === 'turn');
+        await injectNode('i-bgclose-0');
+        await waitFor(async () => turns().length === 1, 5000, 'the turn end with a background task');
+        // The joined send opens an item: the first timer end gives a keep-alive
+        await injectNode('i-bgclose-1');
+        const [sent] = await results('bgclose', 1);
+        assert.match(sent.payload, /^send replied: /);
+        await waitFor(async () => (await held()) >= 1, 5000, 'the timer of the idle run');
+        await fire();
+        await waitFor(async () => turns().length === 3, 5000, 'the keep-alive turn in the idle run');
+        assert.deepEqual(lifeLines('bgclose'), ['keep-alive 1 of 1']);
+        assert.equal(prompts('bgclose').at(-1), '.');
+        await waitFor(async () => (await held()) >= 1, 5000, 'the timer after the keep-alive');
+        await fire();
+        await ended('bgclose', 1);
+        assert.equal(prompts('bgclose').at(-1), CLOSE_PROMPT);
+        assert.equal(fs.readFileSync(notePath('bgclose'), 'utf8'), 'The note of the fake.');
+        assert.ok(!fs.existsSync(sessionPath('bgclose')), 'the close deletes the session file');
+        const got = await results('bgclose', 2);
+        assert.equal(got[1].payload, 'the server works', 'the first message gets the last result of the run');
+        assert.equal((await editor('bgclose', 'get-log')).runs.length, 0);
+        assert.equal(await held(), 0, 'no timer after the close');
+        fs.rmSync(notePath('bgclose'), { force: true });
     });
 
     it('stage 8: a stop keeps the session ID and the timer runs', async () => {
