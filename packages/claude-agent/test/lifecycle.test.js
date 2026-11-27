@@ -548,6 +548,6 @@ describe('the agent life cycle in a real Node-RED', { timeout: 90000 }, () => {
 
     it('Node-RED logged no error', () => {
         // The errors of the runs in 'an end with no answer' and of the timeout of Server are expected
-        assert.doesNotMatch(log, /\[error\] \[claude-agent:(?!V(?:timeout|turns|cost|sdk|close|quiet|stop)\]|Server\] timeout$)/m);
+        assert.doesNotMatch(log, /\[error\] \[claude-agent:(?!V(?:timeout|turns|cost|sdk|close|quiet|stop)\]|Server\] Error: timeout$)/m);
     });
 });
