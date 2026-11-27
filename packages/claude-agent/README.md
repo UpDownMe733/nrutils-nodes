@@ -152,7 +152,8 @@ In the agent mode, the node is one agent. It runs one turn at a time and keeps o
 3. **During a turn**: each model response starts the timer again and gives the context size
    (input + cache read + cache write tokens). Messages that arrive wait. At the turn end they go in
    together as one prompt. Each of them gets one output. A turn end while background tasks work keeps the run
-   open: the waiting messages go in as its next turn.
+   open: the waiting messages go in as its next turn. Each of them gets its output at the end of that turn,
+   and the timeout of the run starts again.
 4. **Turn end**: waiting messages start the next turn. Else, a context above **Context limit** closes
    the session (6). Else the timer runs: the cache time minus 1 minute.
 5. **Timer end with an open item** (a `send` with no answer yet): the node sends a keep-alive turn

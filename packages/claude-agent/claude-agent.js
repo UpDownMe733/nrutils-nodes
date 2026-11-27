@@ -455,8 +455,13 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
         if (run.life === 'close') notifyAskers('session_closed');
         const tokens = tokenText(run.tokens);
         event(run, 'result', `done, ${turnText(run.turns)}, ${tokens}, context ${sizeText(run.context)}`, { turns: run.turns, tokens, tokenCount: run.tokens || 0, weightedCount: run.weighted || 0, costUsd: run.cost || 0 });
-        // Each input message of the run gets one output
-        for (const { msg, send, done } of run.jobs) {
+        output(run, run.jobs, payload);
+        afterEnd({ fill: 'green', shape: 'dot', text: `done, ${costText(run.cost)}, ${weightedText(run.weighted)}` });
+    }
+
+    // Each input message gets one output
+    function output(run, jobs, payload) {
+        for (const { msg, send, done } of jobs) {
             msg.payload = payload;
             msg.stages = { ...msg.stages, [stageKey]: payload };
             msg.agent = {
@@ -466,7 +471,6 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
             send([msg, null, null]);
             done();
         }
-        afterEnd({ fill: 'green', shape: 'dot', text: `done, ${costText(run.cost)}, ${weightedText(run.weighted)}` });
     }
 
     function fail(run, err) {
@@ -507,6 +511,12 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
             const text = (m.errors && m.errors.join('; ')) || m.result || m.subtype;
             return fail(run, failure(REASONS[m.subtype] || 'sdk_error', text));
         }
+        // The messages that joined an idle run get their output at the end of their turn
+        const joined = run.jobs.filter((j) => j.joined);
+        if (!interrupted && !run.pending.size && joined.length) {
+            run.jobs = run.jobs.filter((j) => !j.joined);
+            output(run, joined, run.schema ? m.structured_output : m.result);
+        }
         // Background tasks (subagents, shell jobs) still work: their results come in a later turn of the CLI, with a new result. Close the run then.
         // The run is idle until then: the waiting messages go in as its next turn.
         if (!interrupted && !run.pending.size && run.background) {
@@ -543,7 +553,7 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
         setState(run, 'starting');
         if (life === 'keep-alive') event(run, 'life', `keep-alive ${keepAlives} of ${maxKeepAlive}`);
         else if (life === 'close') event(run, 'life', 'close: the session ends');
-        if (timeoutMs) run.timer = setTimeout(() => fail(run, failure('timeout', 'timeout')), timeoutMs);
+        armRunTimer(run);
         try {
             const sandbox = config.sandbox || '';
             if (sandbox && !settings.sandboxPattern.test(sandbox)) throw new Error(`the sandbox name "${sandbox}" is not valid`);
@@ -665,6 +675,12 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
         }
     }
 
+    // The timeout of a run counts from its start, and again from each turn of messages that join it
+    function armRunTimer(run) {
+        clearTimeout(run.timer);
+        if (timeoutMs) run.timer = setTimeout(() => fail(run, failure('timeout', 'timeout')), timeoutMs);
+    }
+
     function startNext() {
         if (!agentMode) {
             while (!closing && queue.length && runs.size < maxParallel) start([queue.shift()]);
@@ -678,7 +694,9 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
         keepAlives = 0;
         const jobs = queue.splice(0);
         if (!run) return start(jobs);
+        for (const job of jobs) job.joined = true;
         run.jobs.push(...jobs);
+        armRunTimer(run);
         promptEvents(run, jobs);
         push(run, jobs.map(render).join('\n\n'), jobs.flatMap((j) => j.images || []), jobs.flatMap((j) => j.documents || []));
         showStatus();
