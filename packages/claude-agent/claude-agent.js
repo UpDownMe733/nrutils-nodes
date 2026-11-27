@@ -413,7 +413,7 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
             return lifeTurn(run, 'keep-alive');
         }
         if (!run) return start([], { life: 'close' });
-        // The close ends the session and its background tasks. The messages of the run get the last result.
+        // The close ends the session and its background tasks. The messages that started the run get their result.
         output(run, run.jobs, run.result);
         run.jobs = [];
         run.life = 'close';
@@ -550,8 +550,8 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
             event(run, 'turn', m.result);
             if (run.life) return;
             run.idle = true;
-            // The messages of the run get the last result that is not a keep-alive answer
-            if (!run.keepAlive) run.result = run.schema ? m.structured_output : m.result;
+            // The messages that started the run get the result of their last turn, not of a keep-alive or joined turn
+            if (!run.keepAlive && !joined.length) run.result = run.schema ? m.structured_output : m.result;
             run.keepAlive = false;
             return startNext();
         }

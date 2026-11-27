@@ -396,7 +396,7 @@ describe('the agent life cycle in a real Node-RED', { timeout: 90000 }, () => {
         assert.equal(fs.readFileSync(notePath('bgclose'), 'utf8'), 'The note of the fake.');
         assert.ok(!fs.existsSync(sessionPath('bgclose')), 'the close deletes the session file');
         const got = await results('bgclose', 2);
-        assert.equal(got[1].payload, 'the server works', 'the first message gets the last result of the run');
+        assert.equal(got[1].payload, 'the server works', 'the first message gets the result of its own turn');
         assert.equal((await editor('bgclose', 'get-log')).runs.length, 0);
         assert.equal(await held(), 0, 'no timer after the close');
         fs.rmSync(notePath('bgclose'), { force: true });

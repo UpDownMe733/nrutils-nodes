@@ -157,7 +157,7 @@ In the agent mode, the node is one agent. It runs one turn at a time and keeps o
 4. **Turn end**: waiting messages start the next turn. Else, a context above **Context limit** closes
    the session (6). Else the timer runs: the cache time minus 1 minute. The timer also runs for a run that
    waits only for background tasks (3): the keep-alive (5) and the close (6) go in as its turns. The close
-   ends the background tasks, and the messages of the run get its last result.
+   ends the background tasks, and the messages that started the run get the result of their last turn.
 5. **Timer end with an open item** (a `send` with no answer yet): the node sends a keep-alive turn
    (prompt `.`). After **Max keep-alive** keep-alives, it closes (6). A real message sets the count to 0.
 6. **Close**: the node asks the agent to do the steps that its own instructions give to save what it learned (for example to store memories). Then the node asks for a note of 200 words maximum: the goal, the state, the next step and the open waits. It stores the last text of the agent as the note.
