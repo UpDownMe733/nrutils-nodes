@@ -94,7 +94,8 @@ function makeFlow(workRoot, mqttPort, deadPort) {
         ...agentWithInjects('empty', ['hello', 'next'], { cwd: path.join(workRoot, 'empty') }),
         ...agentWithInjects('waits', ['slowdone', 'one', 'two']),
         ...agentWithInjects('server', ['server'], { broker: 'broker', timeoutMin: 0.05 }),
-        ...agentWithInjects('bgclose', ['server', 'send bgpeer hello'], { broker: 'broker', maxKeepAlive: 1 }),
+        ...agentWithInjects('bgclose', ['server', 'send bgpeer hello'], { broker: 'broker', maxKeepAlive: 1, timeoutMin: 0.05 }),
+        ...agentWithInjects('bgend', ['server', 'stopserver']),
         ...agentWithInjects('rec', ['one', 'two']),
         ...agentWithInjects('chat', ['one']),
         ...agentWithInjects('big', ['big']),
@@ -385,8 +386,13 @@ describe('the agent life cycle in a real Node-RED', { timeout: 90000 }, () => {
         const [sent] = await results('bgclose', 1);
         assert.match(sent.payload, /^send replied: /);
         await waitFor(async () => (await held()) >= 1, 5000, 'the timer of the idle run');
+        // The timeout of 3 seconds starts at the join. The keep-alive after 2 seconds starts it again.
+        const joinTime = eventsOf('bgclose').filter((e) => e.kind === 'prompt').at(-1).time;
+        await waitFor(async () => Date.now() - joinTime >= 2000, 5000, 'two seconds after the join');
         await fire();
         await waitFor(async () => turns().length === 3, 5000, 'the keep-alive turn in the idle run');
+        await waitFor(async () => Date.now() - joinTime >= 3500, 5000, 'the end of the first timeout');
+        assert.ok(!eventsOf('bgclose').some((e) => e.kind === 'error'), 'the keep-alive starts the timeout again');
         assert.ok(lifeLines('bgclose').includes('keep-alive 1 of 1'), JSON.stringify(lifeLines('bgclose')));
         assert.equal(prompts('bgclose').at(-1), '.');
         await waitFor(async () => (await held()) >= 1, 5000, 'the timer after the keep-alive');
@@ -400,6 +406,20 @@ describe('the agent life cycle in a real Node-RED', { timeout: 90000 }, () => {
         assert.equal((await editor('bgclose', 'get-log')).runs.length, 0);
         assert.equal(await held(), 0, 'no timer after the close');
         fs.rmSync(notePath('bgclose'), { force: true });
+    });
+
+    it('stage 3: a background task that ends in a joined turn: the first message gets the result of its own turn', async () => {
+        await injectNode('i-bgend-0');
+        await waitFor(async () => eventsOf('bgend').some((e) => e.kind === 'turn'), 5000, 'the turn end with a background task');
+        await injectNode('i-bgend-1');
+        const got = await results('bgend', 2);
+        assert.deepEqual(got.map((m) => m.payload), ['the server stopped', 'the server works']);
+        assert.equal((await editor('bgend', 'get-log')).runs.length, 0, 'the run ends with its background task');
+        await idle('bgend');
+        await fire();
+        await ended('bgend', 1);
+        fs.rmSync(notePath('bgend'), { force: true });
+        fs.rmSync(sessionPath('bgend'), { force: true });
     });
 
     it('stage 8: a stop keeps the session ID and the timer runs', async () => {

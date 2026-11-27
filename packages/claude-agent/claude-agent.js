@@ -429,6 +429,7 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
     function lifeTurn(run, life) {
         const prompt = lifeLine(run, life);
         event(run, 'prompt', prompt, { source: 'life' });
+        armRunTimer(run);
         push(run, prompt);
     }
 
@@ -538,11 +539,13 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
             const text = (m.errors && m.errors.join('; ')) || m.result || m.subtype;
             return fail(run, failure(REASONS[m.subtype] || 'sdk_error', text));
         }
-        // The messages that joined an idle run get their output at the end of their turn
+        // The messages that joined an idle run get their output at the end of their turn.
+        // The messages that started the run get the result of their last turn, not of a keep-alive or joined turn.
+        const payload = run.schema ? m.structured_output : m.result;
         const joined = run.jobs.filter((j) => j.joined);
         if (!interrupted && !run.pending.size && joined.length) {
             run.jobs = run.jobs.filter((j) => !j.joined);
-            output(run, joined, run.schema ? m.structured_output : m.result);
+            output(run, joined, payload);
         }
         // Background tasks (subagents, shell jobs) still work: their results come in a later turn of the CLI, with a new result. Close the run then.
         // The run is idle until then: the waiting messages go in as its next turn. A close turn ends the run.
@@ -550,12 +553,11 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
             event(run, 'turn', m.result);
             if (run.life) return;
             run.idle = true;
-            // The messages that started the run get the result of their last turn, not of a keep-alive or joined turn
-            if (!run.keepAlive && !joined.length) run.result = run.schema ? m.structured_output : m.result;
+            if (!run.keepAlive && !joined.length) run.result = payload;
             run.keepAlive = false;
             return startNext();
         }
-        if (!interrupted && !run.pending.size) return succeed(run, run.schema ? m.structured_output : m.result);
+        if (!interrupted && !run.pending.size) return succeed(run, run.keepAlive || joined.length ? run.result : payload);
         // The run stays open for the pending messages, or for a new message after an interrupt.
         event(run, 'turn', interrupted ? 'interrupted' : m.result);
         if (!run.pending.size) setState(run, 'interrupted');
@@ -705,7 +707,7 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
         }
     }
 
-    // The timeout of a run counts from its start, and again from each turn of messages that join it
+    // The timeout of a run counts from its start, and again from each later turn: joined messages, a keep-alive, a close
     function armRunTimer(run) {
         clearTimeout(run.timer);
         if (timeoutMs) run.timer = setTimeout(() => fail(run, failure('timeout', 'timeout')), timeoutMs);
