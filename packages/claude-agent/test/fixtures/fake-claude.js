@@ -9,6 +9,7 @@
 //   subagent        gives a result while one background subagent works. The subagent ends after half a second.
 //                   Then the agent gives a model response and the result "subagent done"
 //   shelljob        the same, with a background shell job. The results are "the shelljob works" and "shelljob done"
+//   server          gives the result "the server works" while one background shell job works. The job never ends
 //   maxturns        ends with the error result error_max_turns
 //   maxcost         ends with the error result error_max_budget_usd
 //   sdkfail         ends with the error result error_during_execution
@@ -136,6 +137,11 @@ async function answer(prompt) {
         write({ type: 'system', subtype: 'background_tasks_changed', tasks: [], session_id: sessionId });
         reply('The background task has ended.');
         return result(word + ' done');
+    }
+    if (word === 'server') {
+        write({ type: 'system', subtype: 'background_tasks_changed', session_id: sessionId,
+            tasks: [{ task_id: 'task-1', task_type: 'local_bash', description: 'a server' }] });
+        return result('the server works');
     }
     if (word === 'maxturns') return result('', 'error_max_turns');
     if (word === 'maxcost') return result('', 'error_max_budget_usd');

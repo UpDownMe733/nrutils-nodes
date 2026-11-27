@@ -234,6 +234,7 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
     // documents: the documents of the message. Each one goes as a document block.
     function push(run, text, images = [], documents = []) {
         const uuid = crypto.randomUUID();
+        run.idle = false;
         run.pending.add(uuid);
         const content = images.length || documents.length
             ? [...(text ? [{ type: 'text', text }] : []), ...images.map((i) => ({ type: 'image', source: { type: 'base64', media_type: i.mediaType, data: i.data } })), ...documents.map(documentBlock)]
@@ -507,11 +508,24 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
             return fail(run, failure(REASONS[m.subtype] || 'sdk_error', text));
         }
         // Background tasks (subagents, shell jobs) still work: their results come in a later turn of the CLI, with a new result. Close the run then.
-        if (!interrupted && !run.pending.size && run.background) return event(run, 'turn', m.result);
+        // The run is idle until then: the waiting messages go in as its next turn.
+        if (!interrupted && !run.pending.size && run.background) {
+            event(run, 'turn', m.result);
+            if (!run.life) run.idle = true;
+            return startNext();
+        }
         if (!interrupted && !run.pending.size) return succeed(run, run.schema ? m.structured_output : m.result);
         // The run stays open for the pending messages, or for a new message after an interrupt.
         event(run, 'turn', interrupted ? 'interrupted' : m.result);
         if (!run.pending.size) setState(run, 'interrupted');
+    }
+
+    const escape = (v) => (typeof v === 'object' ? JSON.stringify(v) : String(v));
+    const render = (job) => (job.text === undefined ? mustache.render(config.prompt || '{{payload}}', job.msg, {}, { escape }) : job.text);
+
+    // One prompt event for each job, so the popup shows each part with its own sender.
+    function promptEvents(run, jobs) {
+        for (const job of jobs) event(run, 'prompt', job.shown ?? render(job), { ...(job.from ? { source: 'agent', from: job.from } : {}), images: job.images, documents: job.documents });
     }
 
     // Start a run for the jobs (the input messages: { msg, send, done, text }).
@@ -541,8 +555,6 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
             const tools = splitList(config.tools);
             const sdk = await loadSdk();
             if (run.ended) return;
-            const escape = (v) => (typeof v === 'object' ? JSON.stringify(v) : String(v));
-            const render = (job) => (job.text === undefined ? mustache.render(config.prompt || '{{payload}}', job.msg, {}, { escape }) : job.text);
             let prompt = life === 'keep-alive' ? '.' : life === 'close' ? CLOSE_PROMPT : text ?? jobs.map(render).join('\n\n');
             let resume = msg.agent && typeof msg.agent.resume === 'string' ? msg.agent.resume : undefined;
             if (agentMode && !resume) resume = lastSessionId;
@@ -596,10 +608,9 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
                 allowDangerouslySkipPermissions: true,
                 outputFormat: run.schema ? { type: 'json_schema', schema: run.schema } : undefined
             };
-            // One prompt event for each part, so the popup shows each part with its own sender.
             // A turn that the node writes (keep-alive, close, handoff) is a life cycle prompt, not operator text.
             if (life || text !== undefined) event(run, 'prompt', prompt, { source: 'life' });
-            else for (const job of jobs) event(run, 'prompt', job.shown ?? render(job), { ...(job.from ? { source: 'agent', from: job.from } : {}), images: job.images, documents: job.documents });
+            else promptEvents(run, jobs);
             push(run, prompt, jobs.flatMap((j) => j.images || []), jobs.flatMap((j) => j.documents || []));
             run.query = sdk.query({ prompt: input(run), options });
             setState(run, 'running');
@@ -633,6 +644,8 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
                     // Each new model message of the main agent is one turn.
                     if (m.type === 'assistant' && !m.parent_tool_use_id && m.message.id !== run.messageId) {
                         run.messageId = m.message.id;
+                        // A background task has ended: the CLI started a turn, and the run is not idle.
+                        run.idle = false;
                         run.turns++;
                         // The CLI writes a <synthetic> message for an error without a model call.
                         if (m.message.model !== '<synthetic>') touch(run);
@@ -655,11 +668,20 @@ const registerNode = NodeRedNodeBase.createNode('claude-agent', [nodeRedPopup, n
     function startNext() {
         if (!agentMode) {
             while (!closing && queue.length && runs.size < maxParallel) start([queue.shift()]);
-        } else if (!closing && !runs.size && queue.length) {
-            // One turn at a time. All waiting messages go in together.
-            keepAlives = 0;
-            start(queue.splice(0));
+            return;
         }
+        if (closing || !queue.length) return;
+        // One turn at a time. All waiting messages go in together.
+        // A run that waits only for background tasks takes them as its next turn.
+        const run = runs.size === 1 ? runs.values().next().value : null;
+        if (runs.size && !(run && run.idle)) return;
+        keepAlives = 0;
+        const jobs = queue.splice(0);
+        if (!run) return start(jobs);
+        run.jobs.push(...jobs);
+        promptEvents(run, jobs);
+        push(run, jobs.map(render).join('\n\n'), jobs.flatMap((j) => j.images || []), jobs.flatMap((j) => j.documents || []));
+        showStatus();
     }
 
     // A start message with no input msg: from the popup or from the inbox. Its result goes out as a new msg.
