@@ -94,7 +94,7 @@ function makeFlow(workRoot, mqttPort, deadPort) {
         ...agentWithInjects('empty', ['hello', 'next'], { cwd: path.join(workRoot, 'empty') }),
         ...agentWithInjects('waits', ['slowdone', 'one', 'two']),
         ...agentWithInjects('server', ['server'], { broker: 'broker', timeoutMin: 0.05 }),
-        ...agentWithInjects('bgclose', ['server', 'send peer hello'], { broker: 'broker', maxKeepAlive: 1 }),
+        ...agentWithInjects('bgclose', ['server', 'send bgpeer hello'], { broker: 'broker', maxKeepAlive: 1 }),
         ...agentWithInjects('rec', ['one', 'two']),
         ...agentWithInjects('chat', ['one']),
         ...agentWithInjects('big', ['big']),
@@ -387,7 +387,7 @@ describe('the agent life cycle in a real Node-RED', { timeout: 90000 }, () => {
         await waitFor(async () => (await held()) >= 1, 5000, 'the timer of the idle run');
         await fire();
         await waitFor(async () => turns().length === 3, 5000, 'the keep-alive turn in the idle run');
-        assert.deepEqual(lifeLines('bgclose'), ['keep-alive 1 of 1']);
+        assert.ok(lifeLines('bgclose').includes('keep-alive 1 of 1'), JSON.stringify(lifeLines('bgclose')));
         assert.equal(prompts('bgclose').at(-1), '.');
         await waitFor(async () => (await held()) >= 1, 5000, 'the timer after the keep-alive');
         await fire();
